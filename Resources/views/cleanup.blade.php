@@ -301,6 +301,8 @@
                     @include('fcleaner::schedule_form')
                 @endif
             @endif
+
+            @include('fcleaner::cleanup_help', ['helpMode' => $mode])
         </div>
     </div>
 </div>

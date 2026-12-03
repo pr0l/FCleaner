@@ -93,6 +93,8 @@
                 </div>
                 {{ $schedules->links() }}
             @endif
+
+            @include('fcleaner::cleanup_help', ['helpMode' => 'schedules'])
         </div>
     </div>
 </div>
