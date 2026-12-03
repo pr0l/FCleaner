@@ -108,6 +108,9 @@ class CleanupController extends Controller
         try {
             [$records, $token] = $this->preparePreview($request, $mode, $data, $options);
             return $this->page($mode, $data + $this->scheduleOptions($request, $schedule), $records, $token);
+        } catch (CleanupLocked $error) {
+            return $this->page($mode, $data + $this->scheduleOptions($request, $schedule))
+                ->with('selectionError', 'FCleaner уже выполняет предпросмотр или очистку. Дождитесь завершения.');
         } catch (InvalidArgumentException $error) {
             return $this->page($mode, $data + $this->scheduleOptions($request, $schedule))
                 ->with('selectionError', $error->getMessage());
@@ -126,6 +129,9 @@ class CleanupController extends Controller
             ]);
 
             return $this->page($schedule->mode, $values, $records, $token)->with('manualSchedule', $schedule);
+        } catch (CleanupLocked $error) {
+            return redirect()->route('fcleaner.index', ['schedule' => $id])
+                ->with('fcleaner-error', 'FCleaner уже выполняет предпросмотр или очистку. Дождитесь завершения.');
         } catch (InvalidArgumentException $error) {
             return redirect()->route('fcleaner.index', ['schedule' => $id])->with('fcleaner-error', $error->getMessage());
         }
@@ -134,7 +140,10 @@ class CleanupController extends Controller
     private function preparePreview(Request $request, $mode, array $data, array $options, array $extra = [])
     {
         $cleanup = new Cleanup($options);
-        $records = $cleanup->sample($cleanup->matching($mode), $mode, (int) $data['limit']);
+        $sample = function () use ($cleanup, $mode, $data) {
+            return $cleanup->sample($cleanup->matching($mode), $mode, (int) $data['limit']);
+        };
+        $records = $mode === 'customers' ? $cleanup->exclusively($sample) : $sample();
         $token = bin2hex(random_bytes(32));
         $request->session()->put(self::PREVIEW_KEY, [
             'token' => $token,

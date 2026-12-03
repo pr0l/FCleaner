@@ -8,6 +8,7 @@ use App\Customer;
 use App\Folder;
 use App\Mailbox;
 use App\User;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -17,6 +18,8 @@ use RuntimeException;
 
 class Cleanup
 {
+    private $referenceIndexesVerified = false;
+
     private const CUSTOMER_REFERENCES = [
         'conversations' => ['customer_id', 'created_by_customer_id'],
         'threads' => ['customer_id', 'created_by_customer_id'],
@@ -66,7 +69,39 @@ class Cleanup
         $key = $this->key($mode);
         $columns = $mode === 'tickets' ? [$key, 'mailbox_id', 'folder_id', 'status', 'state', 'customer_id'] : [$key];
 
-        return (clone $query)->orderBy($key)->limit($size)->get($columns);
+        $sample = (clone $query)->orderBy($key)->limit($size);
+        if ($mode !== 'customers') {
+            return $sample->get($columns);
+        }
+
+        $builder = $sample->select($columns)->toBase();
+        $rows = $this->customerPreviewRows($builder);
+
+        return $sample->getModel()->hydrate(array_map('get_object_vars', $rows));
+    }
+
+    private function customerPreviewRows($query)
+    {
+        $connection = $query->getConnection();
+        $version = $connection->getPdo()->getAttribute(\PDO::ATTR_SERVER_VERSION);
+        $sql = $query->toSql();
+        if (stripos($version, 'MariaDB') !== false) {
+            $sql = 'SET STATEMENT max_statement_time = 3 FOR '.$sql;
+        } else {
+            $sql = preg_replace('/^select /i', 'select /*+ MAX_EXECUTION_TIME(3000) */ ', $sql, 1);
+        }
+        try {
+            return $connection->select($sql, $query->getBindings(), false);
+        } catch (QueryException $error) {
+            if (in_array((int) ($error->errorInfo[1] ?? 0), [1969, 3024], true)) {
+                throw new InvalidArgumentException(
+                    'База остановила длительный поиск клиентов. Выберите конкретных клиентов, чтобы сузить выборку.',
+                    0,
+                    $error
+                );
+            }
+            throw $error;
+        }
     }
 
     public function applyBatches($query, $mode, $limit, ?callable $recordBatch = null, ?int $runId = null)
@@ -217,6 +252,7 @@ class Cleanup
 
     private function orphanCustomers(array $ids, $cutoff = null)
     {
+        $this->assertCustomerReferenceIndexes();
         $query = Customer::query();
         if ($ids) {
             $query->whereIn('customers.id', $ids);
@@ -233,6 +269,28 @@ class Cleanup
         }
 
         return $query;
+    }
+
+    private function assertCustomerReferenceIndexes()
+    {
+        if ($this->referenceIndexesVerified) {
+            return;
+        }
+        $prefix = DB::getTablePrefix();
+        $indexes = DB::query()->from(DB::raw('information_schema.statistics'))
+            ->whereRaw('table_schema = database()')->where('seq_in_index', 1)
+            ->whereIn('table_name', [$prefix.'conversations', $prefix.'threads'])
+            ->selectRaw('table_name AS table_name, column_name AS column_name')
+            ->get()->groupBy('table_name');
+        foreach (self::CUSTOMER_REFERENCES as $table => $columns) {
+            $indexed = ($indexes->get($prefix.$table) ?? collect())->pluck('column_name')->all();
+            if (array_diff($columns, $indexed)) {
+                throw new InvalidArgumentException(
+                    'Поиск клиентов остановлен: в базе не хватает индексов FCleaner. Завершите миграцию модуля.'
+                );
+            }
+        }
+        $this->referenceIndexesVerified = true;
     }
 
     public function applyBatch($query, $mode, array $ids, ?callable $recordBatch = null, ?int $runId = null)
