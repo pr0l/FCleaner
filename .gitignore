@@ -1,0 +1,22 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Local FreeScout reports
+/missing-ticket-attachments.csv
+/orphan-attachments.csv
+/fcleaner-orphans.csv
+
+# Dependencies, test output and logs
+/vendor/
+/node_modules/
+/coverage/
+/.phpunit.result.cache
+*.log
+
+# Editor and operating-system files
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
