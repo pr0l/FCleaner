@@ -7,9 +7,9 @@
     <p><a href="{{ route('fcleaner.schedules.history', ['schedule' => $run->schedule_id]) }}">К журналу задания</a></p>
     <h1>{{ $run->schedule_name }} · запуск №{{ $run->id }}</h1>
     <p>{{ $run->source === 'manual' ? 'Вручную' : 'По расписанию' }} · {{ \Modules\FCleaner\Models\CleanupRun::STATUS_LABELS[$run->status] ?? $run->status }}</p>
-    <p>Начало {{ \Modules\FCleaner\Models\CleanupSchedule::localDate($run->started_at)->format('d.m.Y H:i:s') }} МСК.
+    <p>Начало {{ \Modules\FCleaner\Models\CleanupSchedule::localDate($run->started_at)->format('d.m.Y H:i:s') }} ({{ \Modules\FCleaner\Models\CleanupSchedule::timezone() }}).
         @if ($run->finished_at)
-            Завершение {{ \Modules\FCleaner\Models\CleanupSchedule::localDate($run->finished_at)->format('d.m.Y H:i:s') }} МСК.
+            Завершение {{ \Modules\FCleaner\Models\CleanupSchedule::localDate($run->finished_at)->format('d.m.Y H:i:s') }} ({{ \Modules\FCleaner\Models\CleanupSchedule::timezone() }}).
         @endif
     </p>
     <p>Удалено {{ $run->mode === 'tickets' ? $run->deleted.' тикетов и '.$run->owners.' клиентов' : $run->deleted.' клиентов' }}.

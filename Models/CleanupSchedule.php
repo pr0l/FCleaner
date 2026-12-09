@@ -8,8 +8,6 @@ use Modules\FCleaner\Services\ScheduleChanged;
 
 class CleanupSchedule extends Model
 {
-    const TIMEZONE = 'Europe/Moscow';
-
     protected $table = 'fcleaner_schedules';
 
     protected $casts = [
@@ -34,15 +32,41 @@ class CleanupSchedule extends Model
             return $this->next_run_at;
         }
 
-        $interval = $this->interval_value * ($this->interval_unit === 'hours' ? 3600 : 86400);
-        $steps = intdiv($now - $this->next_run_at, $interval) + 1;
+        if ($this->interval_unit === 'hours') {
+            $interval = $this->interval_value * 3600;
+            $steps = intdiv($now - $this->next_run_at, $interval) + 1;
 
-        return $this->next_run_at + $steps * $interval;
+            return $this->next_run_at + $steps * $interval;
+        }
+
+        // Day intervals keep the local wall-clock time across DST changes in the FreeScout timezone.
+        // Starting one period early is enough: a DST shift is at most an hour and a period is at least a day.
+        $base = self::localDate($this->next_run_at);
+        $steps = max(1, intdiv($now - $this->next_run_at, $this->interval_value * 86400));
+        do {
+            $next = $base->copy()->addDays($steps * $this->interval_value);
+            $steps++;
+        } while ($next->timestamp <= $now);
+
+        return $next->timestamp;
+    }
+
+    /**
+     * Timezone from FreeScout general settings (APP_TIMEZONE).
+     */
+    public static function timezone()
+    {
+        $timezone = config('app.timezone');
+        try {
+            return (new \DateTimeZone(is_string($timezone) && $timezone !== '' ? $timezone : 'UTC'))->getName();
+        } catch (\Exception $error) {
+            return 'UTC';
+        }
     }
 
     public static function localDate($timestamp)
     {
-        return Carbon::createFromTimestamp($timestamp, self::TIMEZONE);
+        return Carbon::createFromTimestamp($timestamp, self::timezone());
     }
 
     public function selectionKey()

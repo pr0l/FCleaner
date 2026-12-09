@@ -191,6 +191,8 @@ class CleanupController extends Controller
             });
         } catch (IntakeBusy $error) {
             return $back->with('fcleaner-error', 'FreeScout принимает почту. Повторите очистку после завершения приёма.');
+        } catch (CleanupLocked $error) {
+            return $back->with('fcleaner-error', 'Очистка выполняется. Повторите после её завершения.');
         } catch (InvalidArgumentException $error) {
             return $back->with('fcleaner-error', $error->getMessage());
         } catch (RuntimeException $error) {

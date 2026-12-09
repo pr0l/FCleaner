@@ -29,8 +29,8 @@
                             <tr>
                                 <th>Задание</th>
                                 <th>Интервал и лимит</th>
-                                <th>Следующий запуск (МСК)</th>
-                                <th>Последний запуск (МСК)</th>
+                                <th>Следующий запуск ({{ \Modules\FCleaner\Models\CleanupSchedule::timezone() }})</th>
+                                <th>Последний запуск ({{ \Modules\FCleaner\Models\CleanupSchedule::timezone() }})</th>
                                 <th>Действия</th>
                             </tr>
                         </thead>

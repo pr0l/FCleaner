@@ -5,7 +5,6 @@ namespace Modules\FCleaner\Services;
 use App\Attachment;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Modules\FCleaner\Models\PendingFile;
-use RuntimeException;
 
 class DeferredAttachmentDisk extends FilesystemAdapter
 {
@@ -24,10 +23,17 @@ class DeferredAttachmentDisk extends FilesystemAdapter
         $paths = is_array($paths) ? $paths : func_get_args();
         $prefix = Attachment::DIRECTORY.'/';
         foreach ($paths as $path) {
-            if (strpos($path, $prefix) !== 0 || substr($path, -1) === '/'
+            if (!is_string($path) || strpos($path, $prefix) !== 0 || substr($path, -1) === '/'
                 || strpos($path, '\\') !== false || strpos($path, "\0") !== false
                 || array_intersect(['.', '..', ''], explode('/', $path))) {
-                throw new RuntimeException('Encountered an invalid attachment path during cleanup.');
+                // A malformed attachment record must not block the batch forever, and its path is not safe to delete.
+                // The database rows are still removed; a file, if any, stays on disk for manual review.
+                \Log::warning('FCleaner skipped deleting a file with an invalid attachment path.', [
+                    'disk' => $this->diskName,
+                    'path' => is_scalar($path) ? (string) $path : gettype($path),
+                    'run_id' => $this->runId,
+                ]);
+                continue;
             }
             $key = hash('sha256', $this->diskName."\0".$path);
             if (!PendingFile::where('path_key', $key)->exists()) {

@@ -17,7 +17,7 @@
                 <thead>
                     <tr>
                         <th>Задание</th>
-                        <th>Начало (МСК)</th>
+                        <th>Начало ({{ \Modules\FCleaner\Models\CleanupSchedule::timezone() }})</th>
                         <th>Как запущено</th>
                         <th>Результат</th>
                         <th>Удалено</th>

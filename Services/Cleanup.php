@@ -5,6 +5,7 @@ namespace Modules\FCleaner\Services;
 use App\Attachment;
 use App\Conversation;
 use App\Customer;
+use App\CustomerChannel;
 use App\Folder;
 use App\Mailbox;
 use App\User;
@@ -18,6 +19,12 @@ use RuntimeException;
 
 class Cleanup
 {
+    /**
+     * Customers younger than this are never deleted. Web, API and module flows create a customer
+     * before attaching a ticket, and only mail import is covered by the intake lock.
+     */
+    const MIN_CUSTOMER_AGE_HOURS = 24;
+
     private $referenceIndexesVerified = false;
 
     private const CUSTOMER_REFERENCES = [
@@ -131,10 +138,7 @@ class Cleanup
 
     public function exclusively(callable $run)
     {
-        $lock = fopen(storage_path('app/fcleaner.lock'), 'c');
-        if (!$lock) {
-            throw new RuntimeException('Unable to open the cleanup lock.');
-        }
+        $lock = LockUnavailable::open(storage_path('app/fcleaner.lock'));
 
         $deleteEmails = config('gdpr.delete_emails');
         try {
@@ -246,8 +250,25 @@ class Cleanup
         } finally {
             if ($current) {
                 Auth::setUser($current);
+            } else {
+                $this->forgetAuthUser();
             }
         }
+    }
+
+    /**
+     * Console runs start without a user. Deletion and module hooks must not run as the folder agent.
+     */
+    private function forgetAuthUser()
+    {
+        $guard = Auth::guard();
+        if (method_exists($guard, 'forgetUser')) {
+            $guard->forgetUser();
+            return;
+        }
+        (function () {
+            $this->user = null;
+        })->call($guard);
     }
 
     private function orphanCustomers(array $ids, $cutoff = null)
@@ -257,9 +278,8 @@ class Cleanup
         if ($ids) {
             $query->whereIn('customers.id', $ids);
         }
-        if ($cutoff !== null) {
-            $query->where('customers.created_at', '<', $cutoff);
-        }
+        $minimumAge = now()->subHours(self::MIN_CUSTOMER_AGE_HOURS);
+        $query->where('customers.created_at', '<', $cutoff !== null && $cutoff->lt($minimumAge) ? $cutoff : $minimumAge);
         foreach (self::CUSTOMER_REFERENCES as $table => $columns) {
             foreach ($columns as $column) {
                 $reference = DB::table($table)->selectRaw('1')
@@ -348,8 +368,9 @@ class Cleanup
             return [];
         }
         $referenced = [];
-        // The customer rows are already locked. Foreign keys serialize new references with these locks.
-        // Current reads also see references that committed before the lock was taken.
+        // The customer rows are already locked. Locking reads on the indexed reference columns see references
+        // committed before the lock and hold gap locks that make concurrent inserts of new references wait.
+        // Optional foreign keys (added only when column types allow it) additionally reject late references.
         foreach (self::CUSTOMER_REFERENCES as $table => $columns) {
             foreach ($columns as $column) {
                 foreach (DB::table($table)->whereIn($column, $ids)->lockForUpdate()->pluck($column) as $id) {
@@ -366,6 +387,10 @@ class Cleanup
                 }
                 $deleted[] = $customer->id;
             }
+        }
+        if ($deleted) {
+            // FreeScout's deleteCustomer() keeps channel links, which would point new channel messages to a missing customer.
+            CustomerChannel::whereIn('customer_id', $deleted)->delete();
         }
 
         return $deleted;

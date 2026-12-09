@@ -3,6 +3,7 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 class InstallFCleaner extends Migration
@@ -14,15 +15,14 @@ class InstallFCleaner extends Migration
 
     public function up()
     {
-        $foreignKeys = DB::query()->from(DB::raw('information_schema.referential_constraints'))
-            ->whereRaw('constraint_schema = database()')->pluck('constraint_name')->all();
-        $this->checkCustomerReferences($foreignKeys);
+        $foreignKeys = $this->foreignKeys();
 
         $timeout = (int) DB::selectOne('SELECT @@SESSION.lock_wait_timeout AS wait_seconds')->wait_seconds;
         DB::statement('SET SESSION lock_wait_timeout = 5');
         try {
             $this->installTables();
-            $this->installIndexesAndReferences($foreignKeys);
+            $this->installIndexes();
+            $this->installReferences($foreignKeys);
         } finally {
             DB::statement('SET SESSION lock_wait_timeout = '.$timeout);
         }
@@ -106,7 +106,7 @@ class InstallFCleaner extends Migration
         }
     }
 
-    private function installIndexesAndReferences(array $foreignKeys)
+    private function installIndexes()
     {
         $indexes = DB::query()->from(DB::raw('information_schema.statistics'))
             ->whereRaw('table_schema = database()')
@@ -144,23 +144,77 @@ class InstallFCleaner extends Migration
                 if (!$hasLeadingIndex) {
                     $addIndex($table, $name.'_idx', [$column]);
                 }
-                if (!in_array($name.'_fk', $foreignKeys, true)) {
+            }
+        }
+    }
+
+    /**
+     * Foreign keys are an optional extra guard. Stock FreeScout declares the reference columns as signed INT
+     * while customers.id is INT UNSIGNED, and MySQL/MariaDB reject such keys. The core schema is left untouched:
+     * a key is added only when the types match and no reference points to a missing customer.
+     */
+    private function installReferences(array $foreignKeys)
+    {
+        $customerType = $this->columnType('customers', 'id');
+        foreach (self::REFERENCES as $table => $columns) {
+            foreach ($columns as $column) {
+                $name = $this->name($table, $column);
+                if (in_array($name.'_fk', $foreignKeys, true)) {
+                    continue;
+                }
+                if ($customerType === null || $this->columnType($table, $column) !== $customerType) {
+                    Log::info("FCleaner skipped the foreign key {$table}.{$column}: its type differs from customers.id.");
+                    continue;
+                }
+                if ($this->hasMissingCustomers($table, $column)) {
+                    Log::warning("FCleaner skipped the foreign key {$table}.{$column}: some rows reference missing customers.");
+                    continue;
+                }
+                // References were just verified. Without checks MySQL/MariaDB add the key in place
+                // instead of copying the whole table while blocking writes.
+                $checks = (int) DB::selectOne('SELECT @@SESSION.foreign_key_checks AS enabled')->enabled;
+                DB::statement('SET SESSION foreign_key_checks = 0');
+                try {
                     Schema::table($table, function (Blueprint $schema) use ($column, $name) {
                         $schema->foreign($column, $name.'_fk')->references('id')->on('customers')->onDelete('set null');
                     });
+                } finally {
+                    DB::statement('SET SESSION foreign_key_checks = '.$checks);
                 }
             }
         }
     }
 
+    private function foreignKeys()
+    {
+        return DB::query()->from(DB::raw('information_schema.referential_constraints'))
+            ->whereRaw('constraint_schema = database()')
+            ->selectRaw('constraint_name AS constraint_name')->get()->pluck('constraint_name')->all();
+    }
+
+    private function columnType($table, $column)
+    {
+        $row = DB::query()->from(DB::raw('information_schema.columns'))
+            ->whereRaw('table_schema = database()')
+            ->where('table_name', DB::getTablePrefix().$table)->where('column_name', $column)
+            ->selectRaw('column_type AS column_type')->first();
+        $type = $row ? $row->column_type : null;
+
+        // Display widths such as int(10) and int(11) do not matter for key compatibility, the sign does.
+        return $type === null ? null : trim(preg_replace('/\s+/', ' ', preg_replace('/\\(\\d+\\)|\\bzerofill\\b/i', '', strtolower($type))));
+    }
+
     public function down()
     {
+        $foreignKeys = $this->foreignKeys();
         foreach (self::REFERENCES as $table => $columns) {
             foreach ($columns as $column) {
                 $name = $this->name($table, $column);
-                Schema::table($table, function (Blueprint $schema) use ($name) {
-                    $schema->dropForeign($name.'_fk');
-                });
+                if (in_array($name.'_fk', $foreignKeys, true)) {
+                    Schema::table($table, function (Blueprint $schema) use ($name) {
+                        $schema->dropForeign($name.'_fk');
+                    });
+                }
                 if (DB::query()->from(DB::raw('information_schema.statistics'))->whereRaw('table_schema = database()')
                     ->where('table_name', DB::getTablePrefix().$table)->where('index_name', $name.'_idx')->exists()) {
                     Schema::table($table, function (Blueprint $schema) use ($name) {
@@ -187,20 +241,11 @@ class InstallFCleaner extends Migration
         ])->delete();
     }
 
-    private function checkCustomerReferences(array $foreignKeys)
+    private function hasMissingCustomers($table, $column)
     {
-        foreach (self::REFERENCES as $table => $columns) {
-            foreach ($columns as $column) {
-                if (in_array($this->name($table, $column).'_fk', $foreignKeys, true)) {
-                    continue;
-                }
-                if (DB::table($table)->whereNotNull($column)->whereNotExists(function ($query) use ($table, $column) {
-                    $query->selectRaw('1')->from('customers')->whereColumn('customers.id', $table.'.'.$column);
-                })->exists()) {
-                    throw new RuntimeException("Cannot add a customer foreign key: {$table}.{$column} has missing customers.");
-                }
-            }
-        }
+        return DB::table($table)->whereNotNull($column)->whereNotExists(function ($query) use ($table, $column) {
+            $query->selectRaw('1')->from('customers')->whereColumn('customers.id', $table.'.'.$column);
+        })->exists();
     }
 
     private function name($table, $column)

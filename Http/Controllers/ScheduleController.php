@@ -114,7 +114,7 @@ class ScheduleController extends Controller
         if ($validator->fails()) {
             return $back->withErrors($validator)->withInput($oldInput);
         }
-        $start = Carbon::createFromFormat('Y-m-d\TH:i', $input['schedule-start'], CleanupSchedule::TIMEZONE)
+        $start = Carbon::createFromFormat('Y-m-d\TH:i', $input['schedule-start'], CleanupSchedule::timezone())
             ->second(0)->timestamp;
 
         return $this->change(function () use ($existingId, $input, $preview, $request, $start, $revision) {

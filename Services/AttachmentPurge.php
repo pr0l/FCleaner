@@ -10,10 +10,19 @@ use Throwable;
 
 class AttachmentPurge
 {
+    /**
+     * The purge holds the global cleanup lock, so a slow storage must not keep cleanups waiting for long.
+     */
+    const TIME_BUDGET_SECONDS = 20;
+
     public function process()
     {
+        $deadline = microtime(true) + self::TIME_BUDGET_SECONDS;
         $files = PendingFile::where('retry_at', '<=', time())->orderBy('id')->limit(250)->get();
         foreach ($files as $file) {
+            if (microtime(true) >= $deadline) {
+                break;
+            }
             try {
                 $this->purge($file);
             } catch (Throwable $error) {

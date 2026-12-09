@@ -12,7 +12,12 @@ class CustomerIntakeLock
     public function startIntake()
     {
         if ($this->reader === null) {
-            $this->reader = $this->acquire(LOCK_SH);
+            try {
+                $this->reader = $this->acquire(LOCK_SH);
+            } catch (RuntimeException $error) {
+                // Mail import must never fail because of FCleaner. Fresh customers stay protected by the minimum age.
+                report($error);
+            }
         }
     }
 
@@ -41,10 +46,7 @@ class CustomerIntakeLock
 
     private function acquire(int $operation, int $waitSeconds = 0)
     {
-        $file = fopen(storage_path('app/fcleaner-intake.lock'), 'c');
-        if (!$file) {
-            throw new RuntimeException('Unable to open the FCleaner intake lock.');
-        }
+        $file = LockUnavailable::open(storage_path('app/fcleaner-intake.lock'));
         $deadline = microtime(true) + $waitSeconds;
         while (!flock($file, $operation, $busy)) {
             if ($busy && microtime(true) < $deadline) {

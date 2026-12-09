@@ -24,7 +24,7 @@
                    value="{{ $field('schedule-name') }}" maxlength="120" required>
         </div>
         <div class="col-sm-6 form-group">
-            <label for="schedule-start">{{ $field('schedule-has-run') ? 'Ближайший запуск (МСК)' : 'Первый запуск (МСК)' }}</label>
+            <label for="schedule-start">{{ ($field('schedule-has-run') ? 'Ближайший запуск' : 'Первый запуск').' ('.\Modules\FCleaner\Models\CleanupSchedule::timezone().')' }}</label>
             <input id="schedule-start" class="form-control" name="schedule-start" type="datetime-local"
                    value="{{ $field('schedule-start', $nextHour->format('Y-m-d\TH:i')) }}" required>
         </div>
